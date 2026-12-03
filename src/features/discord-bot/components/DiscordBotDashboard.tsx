@@ -14,6 +14,8 @@ import {
   Link2,
   Unlink,
   ShieldCheck,
+  Copy,
+  MonitorPlay,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiClient } from '@/api/client';
@@ -73,6 +75,7 @@ export default function DiscordBotDashboard() {
   const [manualGuildIdInput, setManualGuildIdInput] = useState<string>('');
   const [twitchChannelInput, setTwitchChannelInput] = useState<string>('');
   const [isRedirectingOAuth, setIsRedirectingOAuth] = useState<boolean>(false);
+  const [isLoadingOverlay, setIsLoadingOverlay] = useState<boolean>(false);
 
   const selectedGuild =
     (selectedGuildId ? guilds.find((g) => g.id === selectedGuildId) : null) ||
@@ -174,6 +177,47 @@ export default function DiscordBotDashboard() {
         onSuccess: () => setTwitchChannelInput(''),
       },
     );
+  };
+
+  const handleObsOverlayAction = async (mode: 'copy' | 'open') => {
+    if (!selectedGuild) return;
+    try {
+      setIsLoadingOverlay(true);
+      const res = await apiClient.get<{
+        overlayToken: string;
+        overlayUrl: string;
+      }>(`/now-playing/${encodeURIComponent(selectedGuild.id)}/overlay-token`);
+
+      const token = res.data?.overlayToken;
+      const origin =
+        typeof window !== 'undefined'
+          ? window.location.origin
+          : 'https://sistema.nano-service.com';
+      const url = token
+        ? `${origin}/overlay/now-playing/${encodeURIComponent(selectedGuild.id)}?token=${encodeURIComponent(token)}`
+        : res.data?.overlayUrl;
+
+      if (!url) {
+        toast.error('No se pudo generar la URL del widget OBS.');
+        return;
+      }
+
+      if (mode === 'copy') {
+        await navigator.clipboard.writeText(url);
+        toast.success('URL de solo lectura para OBS copiada al portapapeles', {
+          description:
+            'Pégala en OBS Studio → Fuentes → Navegador (460x130 px).',
+        });
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer,width=480,height=160');
+      }
+    } catch {
+      toast.error(
+        'No se pudo obtener el token de overlay. Verifica que tengas acceso al servidor.',
+      );
+    } finally {
+      setIsLoadingOverlay(false);
+    }
   };
 
   return (
@@ -497,13 +541,37 @@ export default function DiscordBotDashboard() {
                     </Badge>
                   )}
                 </div>
-                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="flex items-center gap-1">
                     <Sliders className="h-3.5 w-3.5 text-primary" />
                     Prefijo: <code className="text-foreground font-mono">{selectedGuild.config?.commandPrefix || selectedGuild.config?.prefix || '/'}</code>
                   </span>
                   <span>•</span>
-                  <span>Volumen Predeterminado: <strong className="text-foreground">{selectedGuild.config?.defaultVolume || 100}%</strong></span>
+                  <span>Volumen: <strong className="text-foreground">{selectedGuild.config?.defaultVolume || 100}%</strong></span>
+                  <div className="flex items-center gap-1.5 pl-2 border-l border-border/60">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isLoadingOverlay}
+                      onClick={() => void handleObsOverlayAction('copy')}
+                      className="h-7 px-2.5 text-[11px] gap-1.5"
+                      title="Copiar URL de solo lectura para Fuente de Navegador en OBS Studio"
+                    >
+                      <Copy className="h-3 w-3 text-purple-400" />
+                      <span>Copiar URL OBS</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isLoadingOverlay}
+                      onClick={() => void handleObsOverlayAction('open')}
+                      className="h-7 px-2.5 text-[11px] gap-1.5"
+                      title="Abrir ventana flotante de música para streaming"
+                    >
+                      <MonitorPlay className="h-3 w-3 text-emerald-400" />
+                      <span>Ventana Stream</span>
+                    </Button>
+                  </div>
                 </div>
               </div>
 

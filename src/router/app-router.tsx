@@ -1,7 +1,13 @@
+import { Suspense } from 'react';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { ProtectedRoute } from './guards';
+import { lazyWithRetry } from './lazy-retry';
+
+const NowPlayingOverlayPage = lazyWithRetry(
+  () => import('@/features/discord-bot/components/NowPlayingOverlayPage'),
+);
 
 // ============================================================================
 // Enrutadores Modulares por Dominio (Feature-Driven Architecture)
@@ -21,6 +27,17 @@ import { rolesRoutes } from '@/features/roles/routes';
 export const router = createBrowserRouter([
   // 1. Rutas Públicas de Autenticación
   ...authRoutes,
+
+  // 1.1 Overlay Público de Solo Lectura para OBS Studio / Streaming (fondo transparente)
+  {
+    path: '/overlay/now-playing/:guildId',
+    element: (
+      <Suspense fallback={null}>
+        <NowPlayingOverlayPage />
+      </Suspense>
+    ),
+    errorElement: <ErrorBoundary />,
+  },
 
   // 2. Shell Principal Protegido con Layout Adaptativo y Sub-rutas por Dominio
   {
