@@ -27,6 +27,15 @@ let isTerminatingSession = false;
 // disparen rotaciones duplicadas del refresh_token en menos de 5 segundos.
 const REFRESH_DEDUP_WINDOW_MS = 5_000;
 
+const isPublicNoRedirectRoute = (pathname: string): boolean => {
+  return (
+    pathname.startsWith('/login') ||
+    pathname.startsWith('/register') ||
+    pathname.startsWith('/verify-email') ||
+    pathname.startsWith('/overlay/')
+  );
+};
+
 /**
  * Cierra la sesión de forma controlada y elegante ante expiración definitiva del refresh token
  */
@@ -38,15 +47,21 @@ export const terminateSession = (
 
   try {
     const { logout, isAuthenticated } = useAuthStore.getState();
+    const onPublicRoute =
+      typeof window !== 'undefined' &&
+      isPublicNoRedirectRoute(window.location.pathname);
+
     if (isAuthenticated) {
       logout();
-      toast.error(reason, {
-        id: 'session-expired',
-        duration: 5000,
-      });
+      if (!onPublicRoute) {
+        toast.error(reason, {
+          id: 'session-expired',
+          duration: 5000,
+        });
+      }
     }
 
-    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+    if (typeof window !== 'undefined' && !onPublicRoute) {
       // Redirigir a login conservando la ruta de origen
       const currentPath = window.location.pathname + window.location.search;
       const redirectUrl = `/login?from=${encodeURIComponent(currentPath)}`;

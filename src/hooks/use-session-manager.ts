@@ -36,6 +36,12 @@ export const useSessionManager = () => {
 
   // Función para disparar la renovación silenciosa
   const triggerSilentRefresh = useCallback(async () => {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname.startsWith('/overlay/')
+    ) {
+      return;
+    }
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
 

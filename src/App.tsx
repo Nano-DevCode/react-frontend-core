@@ -9,8 +9,13 @@ import { refreshAuthSession } from './api/auth-session';
 import { useSessionManager } from './hooks/use-session-manager';
 import { isTokenExpired } from './utils/jwt';
 
+const isPublicOverlayPath = (): boolean =>
+  typeof window !== 'undefined' &&
+  window.location.pathname.startsWith('/overlay/');
+
 export default function App() {
-  const [isInitializing, setIsInitializing] = useState(true);
+  const isOverlayRoute = isPublicOverlayPath();
+  const [isInitializing, setIsInitializing] = useState(!isOverlayRoute);
   const theme = useUIStore((state) => state.theme);
 
   // Activa el monitoreo proactivo del ciclo de vida y renovación de la sesión
@@ -20,16 +25,26 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('light', 'dark');
+    if (isOverlayRoute) {
+      root.classList.add('dark');
+      return;
+    }
     if (theme === 'system') {
       const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
       root.classList.add(isDark ? 'dark' : 'light');
     } else {
       root.classList.add(theme);
     }
-  }, [theme]);
+  }, [theme, isOverlayRoute]);
 
   // Verificación y renovación de sesión inicial mediante cookies HttpOnly
+  // (Se omite por completo en rutas públicas /overlay/* como OBS Studio)
   useEffect(() => {
+    if (isOverlayRoute) {
+      setIsInitializing(false);
+      return;
+    }
+
     let isMounted = true;
 
     const initializeSession = async () => {
@@ -61,16 +76,16 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isOverlayRoute]);
 
-  if (isInitializing) {
+  if (isInitializing && !isOverlayRoute) {
     return <AppPreloader />;
   }
 
   return (
     <>
       <RouterProvider router={router} />
-      <Toaster position="top-right" />
+      {!isOverlayRoute && <Toaster position="top-right" />}
     </>
   );
 }
