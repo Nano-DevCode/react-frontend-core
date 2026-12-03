@@ -4,18 +4,31 @@ import { io, type Socket } from 'socket.io-client';
 import { useAuthStore } from '@/stores/use-auth-store';
 import type { AudioTrackItem, DiscordGuildQueue } from '../types/discord-bot.types';
 
+export interface NowPlayingUpNext {
+  title: string;
+  artist: string;
+  thumbnail: string | null;
+}
+
 export interface NowPlayingState {
   guildId: string;
+  guildName: string | null;
+  voiceChannel: string | null;
   isPlaying: boolean;
   isPaused: boolean;
   title: string | null;
   artist: string | null;
   duration: number;
   elapsed: number;
+  startedAt: number | null;
   thumbnail: string | null;
   requester: string | null;
   uri: string | null;
+  source: string | null;
   sourceName: string | null;
+  queueLength: number;
+  upNext: NowPlayingUpNext | null;
+  updatedAt?: number;
 }
 
 const getApiBaseUrl = (): string => {
@@ -54,10 +67,24 @@ export const useNowPlaying = (
 ) => {
   const accessToken = useAuthStore((state) => state.accessToken);
   const [data, setData] = useState<NowPlayingState | null>(null);
+  const [localElapsed, setLocalElapsed] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [isWsConnected, setIsWsConnected] = useState<boolean>(false);
   const socketRef = useRef<Socket | null>(null);
+
+  const applyServerState = useCallback((next: NowPlayingState) => {
+    setData(next);
+    if (next.isPlaying && !next.isPaused && next.startedAt) {
+      const computed = Math.max(0, Date.now() - next.startedAt);
+      setLocalElapsed(
+        next.duration > 0 ? Math.min(computed, next.duration) : computed,
+      );
+    } else {
+      setLocalElapsed(next.elapsed || 0);
+    }
+    setError(null);
+  }, []);
 
   const fetchNowPlaying = useCallback(async () => {
     if (!guildId) return;
@@ -80,12 +107,13 @@ export const useNowPlaying = (
         withCredentials: !overlayToken,
       });
 
-      setData(res.data);
-      setError(null);
+      applyServerState(res.data);
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
         if (err.response?.status === 401 || err.response?.status === 403) {
-          setError('Token de overlay inválido o sin permisos para este servidor.');
+          setError('Token de overlay inválido, revocado o sin permisos.');
+        } else if (err.response?.status === 429) {
+          // Respetar rate-limit sin borrar el estado actual
         } else {
           setError('No se pudo conectar con el servidor de música.');
         }
@@ -95,14 +123,14 @@ export const useNowPlaying = (
     } finally {
       setIsLoading(false);
     }
-  }, [guildId, overlayToken, accessToken]);
+  }, [guildId, overlayToken, accessToken, applyServerState]);
 
-  // 1. Carga inicial por HTTP
+  // 1. Carga inicial por HTTP (desde caché Redis del backend)
   useEffect(() => {
     void fetchNowPlaying();
   }, [fetchNowPlaying]);
 
-  // 2. Sincronización en tiempo real por WebSocket (cero polling mientras esté conectado)
+  // 2. Sincronización en tiempo real por WebSocket solo cuando cambia pista o estado
   useEffect(() => {
     if (!guildId) return;
 
@@ -132,6 +160,13 @@ export const useNowPlaying = (
       setIsWsConnected(false);
     };
 
+    // Evento enriquecido principal emitido al cambiar pista, pausa, seek o cola
+    const onNowPlaying = (payload: NowPlayingState) => {
+      if (!payload || (payload.guildId && payload.guildId !== guildId)) return;
+      applyServerState(payload);
+    };
+
+    // Fallback retrocompatible si solo llegan eventos individuales
     const onTrackStart = (payload: {
       guildId?: string;
       track?: AudioTrackItem | null;
@@ -140,60 +175,47 @@ export const useNowPlaying = (
       const track = payload?.track;
       if (!track) return;
 
-      setData({
+      const now = Date.now();
+      setData((prev) => ({
         guildId,
+        guildName: prev?.guildName ?? null,
+        voiceChannel: prev?.voiceChannel ?? null,
         isPlaying: true,
         isPaused: false,
         title: track.info.title || 'Sin título',
         artist: track.info.author || 'Desconocido',
         duration: track.info.length || 0,
         elapsed: 0,
+        startedAt: now,
         thumbnail: track.info.artworkUrl || null,
         requester: track.requester?.username || null,
         uri: track.info.uri || null,
+        source: track.info.sourceName || null,
         sourceName: track.info.sourceName || null,
-      });
+        queueLength: prev?.queueLength ?? 0,
+        upNext: prev?.upNext ?? null,
+      }));
+      setLocalElapsed(0);
       setError(null);
     };
 
     const onQueueUpdated = (queue: DiscordGuildQueue) => {
       if (queue?.guildId && queue.guildId !== guildId) return;
-      const track = queue.currentTrack;
-      if (!track) {
-        setData({
-          guildId,
-          isPlaying: false,
-          isPaused: false,
-          title: null,
-          artist: null,
-          duration: 0,
-          elapsed: 0,
-          thumbnail: null,
-          requester: null,
-          uri: null,
-          sourceName: null,
-        });
-        return;
-      }
-
-      setData((prev) => ({
-        guildId,
-        isPlaying: !queue.isPaused,
-        isPaused: Boolean(queue.isPaused),
-        title: track.info.title || 'Sin título',
-        artist: track.info.author || 'Desconocido',
-        duration: track.info.length || 0,
-        elapsed:
-          typeof queue.position === 'number'
-            ? queue.position
-            : prev?.title === track.info.title
-              ? prev.elapsed
-              : 0,
-        thumbnail: track.info.artworkUrl || null,
-        requester: track.requester?.username || null,
-        uri: track.info.uri || null,
-        sourceName: track.info.sourceName || null,
-      }));
+      const nextTrack = queue.tracks?.[0];
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          queueLength: queue.tracks?.length ?? 0,
+          upNext: nextTrack
+            ? {
+                title: nextTrack.info.title || 'Sin título',
+                artist: nextTrack.info.author || 'Desconocido',
+                thumbnail: nextTrack.info.artworkUrl || null,
+              }
+            : null,
+        };
+      });
     };
 
     const onPlaybackState = (state: {
@@ -213,51 +235,24 @@ export const useNowPlaying = (
                 artist: null,
                 duration: 0,
                 elapsed: 0,
+                startedAt: null,
                 thumbnail: null,
                 requester: null,
+                queueLength: 0,
+                upNext: null,
               }
             : prev,
         );
-        return;
+        setLocalElapsed(0);
       }
-
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              isPaused: Boolean(state.isPaused),
-              isPlaying: !state.isPaused && Boolean(prev.title),
-            }
-          : prev,
-      );
-    };
-
-    const onTrackProgress = (progress: {
-      guildId: string;
-      position: number;
-      duration: number;
-      isPaused: boolean;
-    }) => {
-      if (progress?.guildId !== guildId) return;
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              elapsed: progress.position,
-              duration: progress.duration || prev.duration,
-              isPaused: Boolean(progress.isPaused),
-              isPlaying: !progress.isPaused && Boolean(prev.title),
-            }
-          : prev,
-      );
     };
 
     socket.on('connect', joinRoom);
     socket.on('disconnect', onDisconnect);
+    socket.on('discord:now-playing', onNowPlaying);
     socket.on('discord:track-start', onTrackStart);
     socket.on('discord:queue-updated', onQueueUpdated);
     socket.on('discord:playback-state', onPlaybackState);
-    socket.on('discord:track-progress', onTrackProgress);
 
     if (socket.connected) {
       joinRoom();
@@ -268,36 +263,35 @@ export const useNowPlaying = (
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [guildId, overlayToken, accessToken]);
+  }, [guildId, overlayToken, accessToken, applyServerState]);
 
-  // 3. Fallback HTTP polling cada 5s ÚNICAMENTE si el WebSocket está desconectado
+  // 3. Polling HTTP de respaldo cada 10s ÚNICAMENTE si el WebSocket se desconecta
   useEffect(() => {
     if (isWsConnected || !guildId) return;
     const interval = setInterval(() => {
       void fetchNowPlaying();
-    }, 5000);
+    }, 10_000);
     return () => clearInterval(interval);
   }, [isWsConnected, guildId, fetchNowPlaying]);
 
-  // 4. Interpolación fluida cada 1s para que la barra de progreso avance suavemente
+  // 4. Cálculo local preciso del progreso usando `Date.now() - startedAt` (sin consultas cada segundo)
   useEffect(() => {
-    if (!data?.isPlaying || data.isPaused) return;
-    const timer = setInterval(() => {
-      setData((prev) => {
-        if (!prev || !prev.isPlaying || prev.isPaused) return prev;
-        const nextElapsed = prev.elapsed + 1000;
-        return {
-          ...prev,
-          elapsed:
-            prev.duration > 0 ? Math.min(nextElapsed, prev.duration) : nextElapsed,
-        };
-      });
-    }, 1000);
+    if (!data?.isPlaying || data.isPaused || !data.startedAt) return;
+
+    const updateProgress = () => {
+      const computed = Math.max(0, Date.now() - (data.startedAt as number));
+      setLocalElapsed(
+        data.duration > 0 ? Math.min(computed, data.duration) : computed,
+      );
+    };
+
+    updateProgress();
+    const timer = setInterval(updateProgress, 250);
     return () => clearInterval(timer);
-  }, [data?.isPlaying, data?.isPaused]);
+  }, [data?.isPlaying, data?.isPaused, data?.startedAt, data?.duration]);
 
   return {
-    data,
+    data: data ? { ...data, elapsed: localElapsed } : null,
     isLoading,
     error,
     isWsConnected,

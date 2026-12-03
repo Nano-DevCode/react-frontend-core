@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Copy,
   MonitorPlay,
+  KeyRound,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiClient } from '@/api/client';
@@ -179,14 +180,23 @@ export default function DiscordBotDashboard() {
     );
   };
 
-  const handleObsOverlayAction = async (mode: 'copy' | 'open') => {
+  const handleObsOverlayAction = async (mode: 'copy' | 'open' | 'rotate') => {
     if (!selectedGuild) return;
     try {
       setIsLoadingOverlay(true);
-      const res = await apiClient.get<{
-        overlayToken: string;
-        overlayUrl: string;
-      }>(`/now-playing/${encodeURIComponent(selectedGuild.id)}/overlay-token`);
+      const endpoint =
+        mode === 'rotate'
+          ? `/now-playing/${encodeURIComponent(selectedGuild.id)}/overlay-token/rotate`
+          : `/now-playing/${encodeURIComponent(selectedGuild.id)}/overlay-token`;
+
+      const res =
+        mode === 'rotate'
+          ? await apiClient.post<{ overlayToken: string; overlayUrl: string }>(
+              endpoint,
+            )
+          : await apiClient.get<{ overlayToken: string; overlayUrl: string }>(
+              endpoint,
+            );
 
       const token = res.data?.overlayToken;
       const origin =
@@ -194,7 +204,7 @@ export default function DiscordBotDashboard() {
           ? window.location.origin
           : 'https://sistema.nano-service.com';
       const url = token
-        ? `${origin}/overlay/now-playing/${encodeURIComponent(selectedGuild.id)}?token=${encodeURIComponent(token)}`
+        ? `${origin}/overlay/now-playing/${encodeURIComponent(selectedGuild.id)}?token=${encodeURIComponent(token)}&transparent=true`
         : res.data?.overlayUrl;
 
       if (!url) {
@@ -202,14 +212,20 @@ export default function DiscordBotDashboard() {
         return;
       }
 
-      if (mode === 'copy') {
+      if (mode === 'rotate') {
+        await navigator.clipboard.writeText(url);
+        toast.success('Token OBS rotado y nueva URL copiada', {
+          description:
+            'El enlace anterior fue revocado inmediatamente en Redis.',
+        });
+      } else if (mode === 'copy') {
         await navigator.clipboard.writeText(url);
         toast.success('URL de solo lectura para OBS copiada al portapapeles', {
           description:
-            'Pégala en OBS Studio → Fuentes → Navegador (460x130 px).',
+            'Pégala en OBS Studio → Fuentes → Navegador (480x170 px).',
         });
       } else {
-        window.open(url, '_blank', 'noopener,noreferrer,width=480,height=160');
+        window.open(url, '_blank', 'noopener,noreferrer,width=500,height=200');
       }
     } catch {
       toast.error(
@@ -570,6 +586,17 @@ export default function DiscordBotDashboard() {
                     >
                       <MonitorPlay className="h-3 w-3 text-emerald-400" />
                       <span>Ventana Stream</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={isLoadingOverlay}
+                      onClick={() => void handleObsOverlayAction('rotate')}
+                      className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-amber-400"
+                      title="Revocar enlace anterior de OBS y generar un token nuevo"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      <span className="hidden sm:inline">Rotar Token</span>
                     </Button>
                   </div>
                 </div>
