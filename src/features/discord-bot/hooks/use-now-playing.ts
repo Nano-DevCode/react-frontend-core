@@ -66,6 +66,12 @@ export const useNowPlaying = (
   overlayToken?: string | null,
 ) => {
   const accessToken = useAuthStore((state) => state.accessToken);
+  const effectiveOverlayToken =
+    (overlayToken && overlayToken.trim()) ||
+    (typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('token')?.trim() || null
+      : null);
+
   const [data, setData] = useState<NowPlayingState | null>(null);
   const [localElapsed, setLocalElapsed] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -94,24 +100,30 @@ export const useNowPlaying = (
       const headers: Record<string, string> = {};
       const params: Record<string, string> = {};
 
-      if (overlayToken) {
-        params.token = overlayToken;
-        headers['X-Overlay-Token'] = overlayToken;
+      if (effectiveOverlayToken) {
+        // Vía A (pública sin sesión / OBS / incógnito): solo ?token= y sin withCredentials
+        params.token = effectiveOverlayToken;
       } else if (accessToken) {
+        // Vía B (panel autenticado): JWT de sesión
         headers.Authorization = `Bearer ${accessToken}`;
       }
 
       const res = await axios.get<NowPlayingState>(url, {
         params,
         headers,
-        withCredentials: !overlayToken,
+        withCredentials: !effectiveOverlayToken,
       });
 
       applyServerState(res.data);
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
+        const backendMsg = (err.response?.data as { message?: string } | undefined)
+          ?.message;
         if (err.response?.status === 401 || err.response?.status === 403) {
-          setError('Token de overlay inválido, revocado o sin permisos.');
+          setError(
+            backendMsg ||
+              'Token de overlay inválido, revocado o sin permisos.',
+          );
         } else if (err.response?.status === 429) {
           // Respetar rate-limit sin borrar el estado actual
         } else {
@@ -123,7 +135,7 @@ export const useNowPlaying = (
     } finally {
       setIsLoading(false);
     }
-  }, [guildId, overlayToken, accessToken, applyServerState]);
+  }, [guildId, effectiveOverlayToken, accessToken, applyServerState]);
 
   // 1. Carga inicial por HTTP (desde caché Redis del backend)
   useEffect(() => {
@@ -138,9 +150,9 @@ export const useNowPlaying = (
     const socket = io(endpoint, {
       path: '/socket.io',
       transports: ['websocket', 'polling'],
-      withCredentials: !overlayToken,
-      auth: overlayToken
-        ? { overlayToken }
+      withCredentials: !effectiveOverlayToken,
+      auth: effectiveOverlayToken
+        ? { overlayToken: effectiveOverlayToken }
         : { token: accessToken || undefined },
       reconnection: true,
       reconnectionDelay: 3000,
@@ -152,7 +164,7 @@ export const useNowPlaying = (
       setIsWsConnected(true);
       socket.emit('join-guild-room', {
         guildId,
-        ...(overlayToken ? { overlayToken } : {}),
+        ...(effectiveOverlayToken ? { overlayToken: effectiveOverlayToken } : {}),
       });
     };
 
@@ -263,7 +275,7 @@ export const useNowPlaying = (
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [guildId, overlayToken, accessToken, applyServerState]);
+  }, [guildId, effectiveOverlayToken, accessToken, applyServerState]);
 
   // 3. Polling HTTP de respaldo cada 10s ÚNICAMENTE si el WebSocket se desconecta
   useEffect(() => {

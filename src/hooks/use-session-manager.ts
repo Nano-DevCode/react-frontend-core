@@ -170,7 +170,11 @@ export const useSessionManager = () => {
         if (!newState?.isAuthenticated) {
           clearTimers();
           logout();
-          if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+          if (
+            typeof window !== 'undefined' &&
+            !window.location.pathname.startsWith('/login') &&
+            !window.location.pathname.startsWith('/overlay/')
+          ) {
             window.location.href = '/login';
           }
           return;
